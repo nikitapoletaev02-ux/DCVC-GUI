@@ -1,0 +1,12 @@
+# Install the matching PyTorch CUDA 12.6 wheels first (see scripts/setup_windows.ps1).
+PySide6>=6.7,<7
+numpy>=1.26,<2
+Pillow>=10
+scipy
+tqdm
+psutil
+pybind11
+ninja
+cmake
+matplotlib
+bd-metric
