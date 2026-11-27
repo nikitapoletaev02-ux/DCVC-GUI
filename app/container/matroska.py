@@ -54,14 +54,21 @@ def _size_vint(value: int) -> bytes:
     raise ValueError("EBML element is too large.")
 
 
-def _vint_value(value: int) -> bytes:
-    if value < 0:
-        raise ValueError("VINT value cannot be negative.")
-    for length in range(1, 9):
-        limit = (1 << (7 * length)) - 1
-        if value < limit:
-            return (value | (1 << (7 * length))).to_bytes(length, "big")
-    raise ValueError("VINT value is too large.")
+def _read_vint(data: bytes, offset: int, *, keep_marker: bool = False) -> tuple[int, int]:
+    if offset >= len(data):
+        raise ValueError("Unexpected end of EBML data.")
+    first = data[offset]
+    mask = 0x80
+    length = 1
+    while length <= 8 and not (first & mask):
+        mask >>= 1
+        length += 1
+    if length > 8 or offset + length > len(data):
+        raise ValueError("Invalid EBML variable-length integer.")
+    value = int.from_bytes(data[offset:offset + length], "big")
+    if not keep_marker:
+        value &= (1 << (7 * length)) - 1
+    return value, length
 
 
 def _element(element_id: int, payload: bytes) -> bytes:
@@ -81,32 +88,11 @@ def _float64(element_id: int, value: float) -> bytes:
     return _element(element_id, struct.pack(">d", value))
 
 
-def _read_vint(data: bytes, offset: int, *, keep_marker: bool = False) -> tuple[int, int]:
-    if offset >= len(data):
-        raise ValueError("Unexpected end of EBML data.")
-    first = data[offset]
-    mask = 0x80
-    length = 1
-    while length <= 8 and not (first & mask):
-        mask >>= 1
-        length += 1
-    if length > 8 or offset + length > len(data):
-        raise ValueError("Invalid EBML variable-length integer.")
-    value = int.from_bytes(data[offset:offset + length], "big")
-    if not keep_marker:
-        value &= (1 << (7 * length)) - 1
-    return value, length
-
-
-def _read_element_id(data: bytes, offset: int) -> tuple[int, int]:
-    return _read_vint(data, offset, keep_marker=True)
-
-
 def _iter_elements(data: bytes, start: int = 0, end: int | None = None) -> Iterator[tuple[int, bytes]]:
     end = len(data) if end is None else min(end, len(data))
     offset = start
     while offset < end:
-        element_id, id_len = _read_element_id(data, offset)
+        element_id, id_len = _read_vint(data, offset, keep_marker=True)
         size, size_len = _read_vint(data, offset + id_len)
         payload_start = offset + id_len + size_len
         payload_end = payload_start + size
@@ -161,18 +147,20 @@ def _split_rt_bitstream(path: str | Path, fps_num: int, fps_den: int) -> list[En
         offset += 1
         nal_type = flag >> 4
 
-        if nal_type == 0:  # SPS: id, height, width
+        if nal_type == 0:  # RT SPS: id, height, width, then entropy/adaptor flags.
             _, offset = read_uint_adaptive(offset)
             _, offset = read_uint_adaptive(offset)
+            if offset >= len(data):
+                raise ValueError("Truncated DCVC-RT sequence header.")
+            offset += 1  # ec_part and use_ada_i flags
             pending.extend(data[record_start:offset])
             continue
 
         if nal_type not in (1, 2):
             raise ValueError(f"Unknown DCVC-RT NAL type: {nal_type}")
-        if offset + 1 > len(data):
+        if offset >= len(data):
             raise ValueError("Truncated DCVC-RT frame header.")
         offset += 1  # QP
-        offset += 1  # entropy-coder flag + adaptive-I flag
         stream_length, offset = read_uint_adaptive(offset)
         stream_end = offset + stream_length
         if stream_end > len(data):
@@ -295,7 +283,7 @@ def read_dcvc_mkv(path: str | Path) -> MatroskaVideo:
 
     metadata = None
     track_number = 1
-    clusters: list[EncodedPacket] = []
+    packets: list[EncodedPacket] = []
     for element_id, payload in _iter_elements(segment_payload):
         if element_id == TRACKS:
             for tid, track_payload in _iter_elements(payload):
@@ -306,17 +294,16 @@ def read_dcvc_mkv(path: str | Path) -> MatroskaVideo:
                 if codec_id != "V_DCV/RT":
                     continue
                 track_number = _read_uint(values.get(TRACK_NUMBER, b"\x01"))
-                private = json.loads(values[CODEC_PRIVATE].decode("utf-8"))
-                metadata = private
+                metadata = json.loads(values[CODEC_PRIVATE].decode("utf-8"))
         elif element_id == CLUSTER:
             cluster_time = 0
-            block_payloads = []
+            blocks = []
             for cid, cdata in _iter_elements(payload):
                 if cid == TIMECODE:
                     cluster_time = _read_uint(cdata)
                 elif cid == SIMPLE_BLOCK:
-                    block_payloads.append(cdata)
-            for block in block_payloads:
+                    blocks.append(cdata)
+            for block in blocks:
                 number, number_len = _read_vint(block, 0)
                 if number != track_number:
                     continue
@@ -324,7 +311,7 @@ def read_dcvc_mkv(path: str | Path) -> MatroskaVideo:
                     raise ValueError("Invalid Matroska SimpleBlock.")
                 relative = struct.unpack(">h", block[number_len:number_len + 2])[0]
                 flags = block[number_len + 2]
-                clusters.append(EncodedPacket(
+                packets.append(EncodedPacket(
                     payload=block[number_len + 3:],
                     keyframe=bool(flags & 0x80),
                     pts_ms=cluster_time + relative,
@@ -332,7 +319,7 @@ def read_dcvc_mkv(path: str | Path) -> MatroskaVideo:
 
     if metadata is None:
         raise ValueError("This MKV does not contain a DCVC-RT video track.")
-    if not clusters:
+    if not packets:
         raise ValueError("The DCVC-RT track contains no frames.")
-    clusters.sort(key=lambda packet: packet.pts_ms)
-    return MatroskaVideo(metadata=metadata, packets=tuple(clusters))
+    packets.sort(key=lambda packet: packet.pts_ms)
+    return MatroskaVideo(metadata=metadata, packets=tuple(packets))

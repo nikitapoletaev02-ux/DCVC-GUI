@@ -23,6 +23,7 @@ from app.player.rt_decode import RTDecoder
 
 class PlaybackWorker(QThread):
     frame_ready = Signal(QImage)
+    metadata_ready = Signal(dict)
     failed = Signal(str)
     finished_playback = Signal()
 
@@ -32,16 +33,24 @@ class PlaybackWorker(QThread):
         self._stop = threading.Event()
         self._resume = threading.Event()
         self._resume.set()
+        self._pause_started: float | None = None
+        self._paused_total = 0.0
 
     def pause(self) -> None:
-        self._resume.clear()
+        if self._resume.is_set():
+            self._pause_started = time.monotonic()
+            self._resume.clear()
 
     def resume(self) -> None:
-        self._resume.set()
+        if not self._resume.is_set():
+            if self._pause_started is not None:
+                self._paused_total += time.monotonic() - self._pause_started
+                self._pause_started = None
+            self._resume.set()
 
     def stop(self) -> None:
         self._stop.set()
-        self._resume.set()
+        self.resume()
 
     def _wait_until_playing(self) -> bool:
         while not self._stop.is_set():
@@ -52,22 +61,31 @@ class PlaybackWorker(QThread):
     def run(self) -> None:
         try:
             video = read_dcvc_mkv(self.path)
+            self.metadata_ready.emit(video.metadata)
             decoder = RTDecoder(video.metadata)
             first_pts = video.packets[0].pts_ms
             clock_start = time.monotonic()
             for packet in video.packets:
-                if self._stop.is_set():
-                    break
-                if not self._wait_until_playing():
+                if self._stop.is_set() or not self._wait_until_playing():
                     break
 
-                target = clock_start + max(0, packet.pts_ms - first_pts) / 1000.0
-                delay = target - time.monotonic()
-                while delay > 0 and not self._stop.is_set():
+                target = (
+                    clock_start
+                    + max(0, packet.pts_ms - first_pts) / 1000.0
+                    + self._paused_total
+                )
+                while not self._stop.is_set():
                     if not self._wait_until_playing():
                         break
-                    time.sleep(min(0.03, delay))
+                    target = (
+                        clock_start
+                        + max(0, packet.pts_ms - first_pts) / 1000.0
+                        + self._paused_total
+                    )
                     delay = target - time.monotonic()
+                    if delay <= 0:
+                        break
+                    time.sleep(min(0.03, delay))
                 if self._stop.is_set():
                     break
 
@@ -134,27 +152,26 @@ class PlayerWindow(QMainWindow):
 
     def load_file(self, path: str) -> None:
         self.stop()
-        try:
-            video = read_dcvc_mkv(path)
-        except Exception as exc:
-            QMessageBox.critical(self, "Cannot open video", str(exc))
-            return
-        self._start_worker(path, video.metadata)
+        self._start_worker(path)
 
-    def _start_worker(self, path: str, metadata: dict | None = None) -> None:
+    def _start_worker(self, path: str) -> None:
         self.current_path = str(Path(path).resolve())
-        self.status_label.setText(
-            f"{Path(path).name} — {metadata.get('width')}x{metadata.get('height')} "
-            f"— DCVC-RT QP {metadata.get('qp')}"
-        )
+        self.status_label.setText(f"Opening {Path(path).name}…")
         self.worker = PlaybackWorker(self.current_path)
         self.worker.frame_ready.connect(self.show_frame)
+        self.worker.metadata_ready.connect(self.show_metadata)
         self.worker.failed.connect(self.show_error)
         self.worker.finished_playback.connect(self.playback_finished)
         self.play_button.setEnabled(True)
         self.pause_button.setEnabled(True)
         self.stop_button.setEnabled(True)
         self.worker.start()
+
+    def show_metadata(self, metadata: dict) -> None:
+        self.status_label.setText(
+            f"{Path(self.current_path).name} — {metadata.get('width')}x{metadata.get('height')} "
+            f"— DCVC-RT QP {metadata.get('qp')}"
+        )
 
     def show_frame(self, image: QImage) -> None:
         pixmap = QPixmap.fromImage(image)
@@ -178,7 +195,7 @@ class PlayerWindow(QMainWindow):
         if self.worker:
             self.worker.stop()
             if self.worker.isRunning():
-                self.worker.wait(5000)
+                self.worker.wait()
             self.worker = None
         self.play_button.setEnabled(False)
         self.pause_button.setEnabled(False)
