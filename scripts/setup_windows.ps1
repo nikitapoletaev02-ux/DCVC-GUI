@@ -11,6 +11,13 @@ Write-Host "== DCVC-GUI Windows environment ==" -ForegroundColor Cyan
 if (-not (Get-Command python -ErrorAction SilentlyContinue)) {
     throw "Python 3.12 was not found. Install Python 3.12 x64 and enable Add to PATH."
 }
+$SystemPythonVersion = & python -c "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')"
+if ($SystemPythonVersion -ne "3.12") {
+    throw "Python 3.12 is required, but 'python' resolves to $SystemPythonVersion. Install Python 3.12 and adjust PATH."
+}
+if (-not (Get-Command cl.exe -ErrorAction SilentlyContinue)) {
+    Write-Warning "MSVC compiler cl.exe is not on PATH. Install Visual Studio Build Tools 2022 with Desktop development with C++, then rerun from Developer PowerShell for VS 2022 if the rANS build fails."
+}
 
 if (-not (Test-Path ".venv")) {
     python -m venv .venv
@@ -26,10 +33,16 @@ Write-Host "Building the RT rANS entropy-coder extension..." -ForegroundColor Cy
 Push-Location (Join-Path $RtRoot "src\cpp")
 try {
     & $Python -m pip install .
+    if ($LASTEXITCODE -ne 0) {
+        throw "The DCVC-RT rANS extension build failed. Check the Visual Studio C++ Build Tools installation."
+    }
 }
 finally {
     Pop-Location
 }
+
+& $Python -c "import MLCodec_extensions_cpp; print('DCVC-RT rANS extension: OK')"
+& $Python -c "import torch; print('PyTorch:', torch.__version__, 'CUDA build:', torch.version.cuda); print('CUDA available:', torch.cuda.is_available()); print('GPU:', torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'not detected')"
 
 if ($BuildCudaKernels) {
     Write-Warning "The optional RT CUDA extension has not yet been validated on Windows/Pascal. Build is experimental."
