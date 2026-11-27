@@ -310,7 +310,8 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event) -> None:
         if self.worker and self.worker.isRunning():
-            self.worker.wait(5000)
+            # Keep the QThread alive until its subprocess has finished.
+            self.worker.wait()
         for player in self.player_windows:
             player.close()
         super().closeEvent(event)

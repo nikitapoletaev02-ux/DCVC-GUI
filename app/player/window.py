@@ -206,7 +206,12 @@ class PlayerWindow(QMainWindow):
         QMessageBox.critical(self, "DCVC Player", message)
 
     def playback_finished(self) -> None:
+        if self.status_label.text() == "Playback error":
+            return
         self.status_label.setText(self.status_label.text().split(" — ")[0] + " — Finished")
+        self.play_button.setEnabled(False)
+        self.pause_button.setEnabled(False)
+        self.stop_button.setEnabled(False)
 
     def closeEvent(self, event) -> None:
         self.stop()
