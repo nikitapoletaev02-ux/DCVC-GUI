@@ -83,7 +83,7 @@ class EncodeWorker(QThread):
 
             result = encode_video(self.source, self.qp, self.output, report)
             self.succeeded.emit(self.row, str(result))
-        except (EncoderError, MediaToolError, Exception) as exc:
+        except Exception as exc:
             self.failed.emit(self.row, str(exc))
 
 
@@ -187,7 +187,12 @@ class MainWindow(QMainWindow):
             ffmpeg_ok = False
         try:
             import torch
-            cuda_text = torch.cuda.get_device_name(0) if torch.cuda.is_available() else "CUDA not available"
+            if torch.cuda.is_available():
+                gpu = torch.cuda.get_device_name(0)
+                major, minor = torch.cuda.get_device_capability(0)
+                cuda_text = f"{gpu} · SM {major}.{minor}"
+            else:
+                cuda_text = "CUDA not available"
         except Exception:
             cuda_text = "PyTorch not installed"
         self.runtime_label.setText(
@@ -209,7 +214,9 @@ class MainWindow(QMainWindow):
             self.queue.append(path)
             row = self.table.rowCount()
             self.table.insertRow(row)
-            self.table.setItem(row, 0, QTableWidgetItem(Path(path).name))
+            source_item = QTableWidgetItem(Path(path).name)
+            source_item.setData(Qt.ItemDataRole.UserRole, path)
+            self.table.setItem(row, 0, source_item)
             self.table.setItem(row, 1, QTableWidgetItem("Reading…"))
             self.table.setItem(row, 2, QTableWidgetItem("Queued"))
             bar = QProgressBar()
@@ -231,8 +238,7 @@ class MainWindow(QMainWindow):
             return
         rows = sorted({index.row() for index in self.table.selectedIndexes()}, reverse=True)
         for row in rows:
-            path_item = self.table.item(row, 0)
-            source = next((p for p in self.queue if Path(p).name == path_item.text()), None)
+            source = self.table.item(row, 0).data(Qt.ItemDataRole.UserRole)
             if source in self.queue:
                 self.queue.remove(source)
             self.table.removeRow(row)
@@ -253,11 +259,8 @@ class MainWindow(QMainWindow):
             self.status_label.setText("Queue finished.")
             return
         row = self.pending_rows.pop(0)
-        source = next(
-            (p for p in self.queue if Path(p).name == self.table.item(row, 0).text()),
-            None
-        )
-        if not source:
+        source = self.table.item(row, 0).data(Qt.ItemDataRole.UserRole)
+        if not source or not Path(source).is_file():
             self.table.item(row, 2).setText("Source missing")
             self._start_next()
             return

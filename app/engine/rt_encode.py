@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Callable
 
 from app.container.matroska import write_dcvc_mkv
-from app.engine.probe import decode_to_yuv, find_tool, probe_video
+from app.engine.probe import decode_to_yuv420, find_tool, probe_video
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -33,6 +33,22 @@ def _model_paths() -> tuple[Path, Path]:
     return image_model, video_model
 
 
+def _require_cuda() -> str:
+    try:
+        import torch
+    except ImportError as exc:
+        raise EncoderError("PyTorch is not installed. Run scripts/setup_windows.ps1.") from exc
+    if not torch.cuda.is_available():
+        raise EncoderError(
+            "DCVC-RT encoding requires an NVIDIA CUDA GPU. "
+            "No CUDA device is available in this Python environment."
+        )
+    try:
+        return torch.cuda.get_device_name(0)
+    except Exception as exc:
+        raise EncoderError(f"CUDA is present but the GPU could not be initialized: {exc}") from exc
+
+
 def encode_video(
     source: str | Path,
     qp: int,
@@ -47,12 +63,18 @@ def encode_video(
         raise EncoderError(f"Input file not found: {source}")
     if not (RT_ROOT / "test_video.py").is_file():
         raise EncoderError(f"DCVC-RT source not found: {RT_ROOT}")
+
+    gpu_name = _require_cuda()
     find_tool("ffmpeg")
     image_model, video_model = _model_paths()
 
     info = probe_video(source)
     if progress:
-        progress(1, f"Input: {info.width}x{info.height}, {info.fps:.3f} FPS, {info.frame_count} frames")
+        progress(
+            1,
+            f"Input: {info.width}x{info.height}, {info.fps:.3f} FPS, "
+            f"{info.frame_count} frames — {gpu_name}",
+        )
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
     if output_path.exists():
