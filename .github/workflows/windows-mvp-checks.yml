@@ -1,0 +1,22 @@
+name: Windows MVP source checks
+
+on:
+  push:
+    branches:
+      - feature/windows-rt-mvp
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  syntax-and-container-tests:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Compile application source
+        run: python -m compileall -q app tests
+      - name: Run container and naming tests
+        run: python -m unittest discover -s tests -v
